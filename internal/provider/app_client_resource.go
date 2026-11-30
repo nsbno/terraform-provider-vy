@@ -405,7 +405,7 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 			path.Root("auto_rotation").AtName("schedule_days"),
 			"Unsupported rotation schedule",
 			fmt.Sprintf("The client secret rotates on the schedule %q, which isn't a number of days, "+
-				"so Terraform can't show it in days. The next plan sets the schedule from `auto_rotation`.", remote.Schedule),
+				"so Terraform can't show it in days. Set `auto_rotation` with `schedule_days` and apply to replace it.", remote.Schedule),
 		)
 
 		// Without a prior, as on import, there is nothing to compare with
@@ -540,12 +540,6 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 			"The app client was created, but the API did not return a rotation for it. "+
 				"The API may not support `auto_rotation` yet. The next plan tries to turn it on.",
 		)
-	}
-
-	// A schedule that isn't in days, such as one the API normalizes, can't be put back in the state as planned
-	if appClient.AutoRotation != nil && createdAppClient.AutoRotation != nil &&
-		!scheduleInDaysPattern.MatchString(createdAppClient.AutoRotation.Schedule) {
-		createdAppClientResource.AutoRotation = plannedRotation
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &createdAppClientResource)...)
