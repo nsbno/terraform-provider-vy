@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -133,8 +134,31 @@ func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.Val
 	}
 }
 
-// The API's schedule for a number of days, like rate(30 days)
-var scheduleInDaysPattern = regexp.MustCompile(`^rate\((\d+) days?\)$`)
+// The API's schedule for a number of days, like rate(30 days), or for whole days in hours, like rate(720 hours)
+var scheduleInDaysPattern = regexp.MustCompile(`^rate\((\d+) (days?|hours?)\)$`)
+
+// daysFromSchedule returns the number of days in a schedule, and false for one that isn't a whole number of days
+func daysFromSchedule(schedule string) (int64, bool) {
+	match := scheduleInDaysPattern.FindStringSubmatch(schedule)
+	if match == nil {
+		return 0, false
+	}
+
+	number, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+
+	if strings.HasPrefix(match[2], "hour") {
+		if number%24 != 0 {
+			return 0, false
+		}
+
+		return number / 24, true
+	}
+
+	return number, true
+}
 
 var autoRotationAttributeTypes = map[string]attr.Type{
 	"enabled":       types.BoolType,
@@ -399,8 +423,8 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 		return types.ObjectNull(autoRotationAttributeTypes), diags
 	}
 
-	match := scheduleInDaysPattern.FindStringSubmatch(remote.Schedule)
-	if match == nil {
+	days, inDays := daysFromSchedule(remote.Schedule)
+	if !inDays {
 		diags.AddAttributeWarning(
 			path.Root("auto_rotation").AtName("schedule_days"),
 			"Unsupported rotation schedule",
@@ -419,8 +443,6 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 			"schedule_days": types.Int64Null(),
 		}), diags
 	}
-
-	days, _ := strconv.ParseInt(match[1], 10, 64)
 
 	return types.ObjectValueMust(autoRotationAttributeTypes, map[string]attr.Value{
 		"enabled":       types.BoolValue(remote.Enabled),
@@ -543,9 +565,10 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	// A schedule that isn't in days, such as one the API normalizes, can't be put back in the state as planned
-	if appClient.AutoRotation != nil && createdAppClient.AutoRotation != nil &&
-		!scheduleInDaysPattern.MatchString(createdAppClient.AutoRotation.Schedule) {
-		createdAppClientResource.AutoRotation = plannedRotation
+	if appClient.AutoRotation != nil && createdAppClient.AutoRotation != nil {
+		if _, inDays := daysFromSchedule(createdAppClient.AutoRotation.Schedule); !inDays {
+			createdAppClientResource.AutoRotation = plannedRotation
+		}
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &createdAppClientResource)...)
