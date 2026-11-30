@@ -139,7 +139,7 @@ resource "vy_app_client" "client" {
 ### Read-Only
 
 - `client_id` (String) The ID used for your client to authenticate itself.
-- `client_secret` (String) A secret used for your client to authenticate itself. Only populated when using the `backend` type.
+- `client_secret` (String, Sensitive) A secret used for your client to authenticate itself. Only populated when using the `backend` type.
 - `client_secret_arn` (String) The ARN of the secret in Secrets Manager that holds the client secret, once `auto_rotation` is turned on. Read the secret from there, since `client_secret` is outdated after a rotation until the next refresh.
 - `id` (String) The ID of this resource.
 
