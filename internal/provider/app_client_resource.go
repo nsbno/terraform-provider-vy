@@ -3,10 +3,17 @@ package provider
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 
+	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -15,6 +22,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 )
 
 // idFollowsNameModifier keeps the planned `id` in sync with `name`, since Update() always sets id to name
@@ -38,6 +46,62 @@ func (m idFollowsNameModifier) PlanModifyString(ctx context.Context, req planmod
 	}
 
 	resp.PlanValue = name
+}
+
+// clientSecretArnModifier keeps the ARN once the secret is in Secrets Manager,
+// and plans it as unknown when turning on rotation puts the secret there
+var _ planmodifier.String = clientSecretArnModifier{}
+
+type clientSecretArnModifier struct{}
+
+func (m clientSecretArnModifier) Description(ctx context.Context) string {
+	return "the ARN is set once rotation is turned on, and kept after that"
+}
+
+func (m clientSecretArnModifier) MarkdownDescription(ctx context.Context) string {
+	return "the ARN is set once `auto_rotation` is turned on, and kept after that"
+}
+
+func (m clientSecretArnModifier) PlanModifyString(ctx context.Context, req planmodifier.StringRequest, resp *planmodifier.StringResponse) {
+	if !req.StateValue.IsNull() {
+		resp.PlanValue = req.StateValue
+		return
+	}
+
+	var rotation types.Object
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("auto_rotation"), &rotation)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if rotation.IsNull() {
+		resp.PlanValue = types.StringNull()
+		return
+	}
+	if rotation.IsUnknown() {
+		resp.PlanValue = types.StringUnknown()
+		return
+	}
+
+	enabled, _ := rotation.Attributes()["enabled"].(types.Bool)
+	if enabled.IsUnknown() || enabled.ValueBool() {
+		resp.PlanValue = types.StringUnknown()
+	} else {
+		resp.PlanValue = types.StringNull()
+	}
+}
+
+// The API's schedule for a number of days, like rate(30 days)
+var scheduleInDaysPattern = regexp.MustCompile(`^rate\((\d+) days?\)$`)
+
+var autoRotationAttributeTypes = map[string]attr.Type{
+	"enabled":       types.BoolType,
+	"schedule_days": types.Int64Type,
+}
+
+type AutoRotationModel struct {
+	Enabled      types.Bool  `tfsdk:"enabled"`
+	ScheduleDays types.Int64 `tfsdk:"schedule_days"`
 }
 
 var _ validator.String = frontendOrBackendValidator{}
@@ -88,6 +152,9 @@ type AppClientResourceModel struct {
 	GenerateSecret types.Bool   `tfsdk:"generate_secret"`
 	ClientId       types.String `tfsdk:"client_id"`
 	ClientSecret   types.String `tfsdk:"client_secret"`
+	// AutoRotationModel, as an object since the plan can have it unknown
+	AutoRotation    types.Object `tfsdk:"auto_rotation"`
+	ClientSecretArn types.String `tfsdk:"client_secret_arn"`
 }
 
 func (r *AppClientResource) Metadata(ctx context.Context, request resource.MetadataRequest, response *resource.MetadataResponse) {
@@ -163,6 +230,42 @@ func (r *AppClientResource) Schema(ctx context.Context, request resource.SchemaR
 					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
+			"auto_rotation": schema.SingleNestedAttribute{
+				MarkdownDescription: "Rotates the client secret automatically. Only for clients with a secret. " +
+					"The secret is then stored in Secrets Manager, where your account can read it with `client_secret_arn`. " +
+					"Leaving this out keeps the current rotation, so set `enabled = false` to stop it. " +
+					"Stopping keeps the secret in Secrets Manager.",
+				Optional: true,
+				Computed: true,
+				PlanModifiers: []planmodifier.Object{
+					objectplanmodifier.UseStateForUnknown(),
+				},
+				Attributes: map[string]schema.Attribute{
+					"enabled": schema.BoolAttribute{
+						MarkdownDescription: "Whether the secret rotates. Defaults to `true`.",
+						Optional:            true,
+						Computed:            true,
+						Default:             booldefault.StaticBool(true),
+					},
+					"schedule_days": schema.Int64Attribute{
+						MarkdownDescription: "How many days there are between rotations, from 1 to 1000. Defaults to `30`.",
+						Optional:            true,
+						Computed:            true,
+						Default:             int64default.StaticInt64(30),
+						Validators: []validator.Int64{
+							int64validator.Between(1, 1000),
+						},
+					},
+				},
+			},
+			"client_secret_arn": schema.StringAttribute{
+				MarkdownDescription: "The ARN of the secret in Secrets Manager that holds the client secret, once `auto_rotation` is turned on. " +
+					"Read the secret from there, since `client_secret` is outdated after a rotation until the next refresh.",
+				Computed: true,
+				PlanModifiers: []planmodifier.String{
+					clientSecretArnModifier{},
+				},
+			},
 		},
 	}
 }
@@ -216,6 +319,73 @@ func (ac AppClientResourceModel) toDomain(domain *central_cognito.AppClient) {
 	}
 }
 
+// autoRotationToDomain returns the rotation to send, or nil to send none
+func autoRotationToDomain(ctx context.Context, rotation types.Object) (*central_cognito.AutoRotation, diag.Diagnostics) {
+	if rotation.IsNull() || rotation.IsUnknown() {
+		return nil, nil
+	}
+
+	var model AutoRotationModel
+	diags := rotation.As(ctx, &model, basetypes.ObjectAsOptions{})
+
+	return &central_cognito.AutoRotation{
+		Enabled:  model.Enabled.ValueBool(),
+		Schedule: scheduleFromDays(model.ScheduleDays.ValueInt64()),
+	}, diags
+}
+
+func scheduleFromDays(days int64) string {
+	if days == 1 {
+		return "rate(1 day)"
+	}
+
+	return fmt.Sprintf("rate(%d days)", days)
+}
+
+// autoRotationFromDomain returns the rotation from the remote. The remote has no rotation for a client
+// whose secret was never put in Secrets Manager, so a prior rotation that is turned off is kept.
+// A schedule that isn't a number of days, such as one set outside Terraform, is an error.
+func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Object) (types.Object, diag.Diagnostics) {
+	var diags diag.Diagnostics
+
+	if remote == nil {
+		if isTurnedOff(prior) {
+			return prior, diags
+		}
+
+		return types.ObjectNull(autoRotationAttributeTypes), diags
+	}
+
+	match := scheduleInDaysPattern.FindStringSubmatch(remote.Schedule)
+	if match == nil {
+		diags.AddAttributeError(
+			path.Root("auto_rotation").AtName("schedule_days"),
+			"Unsupported rotation schedule",
+			fmt.Sprintf("The client secret rotates on the schedule %q, which isn't a number of days. "+
+				"Set it to a number of days, like rate(30 days), in Secrets Manager.", remote.Schedule),
+		)
+
+		return types.ObjectNull(autoRotationAttributeTypes), diags
+	}
+
+	days, _ := strconv.ParseInt(match[1], 10, 64)
+
+	return types.ObjectValueMust(autoRotationAttributeTypes, map[string]attr.Value{
+		"enabled":       types.BoolValue(remote.Enabled),
+		"schedule_days": types.Int64Value(days),
+	}), diags
+}
+
+func isTurnedOff(rotation types.Object) bool {
+	if rotation.IsNull() || rotation.IsUnknown() {
+		return false
+	}
+
+	enabled, ok := rotation.Attributes()["enabled"].(types.Bool)
+
+	return ok && !enabled.IsUnknown() && !enabled.ValueBool()
+}
+
 // urlsFromDomain returns the URLs from the remote. The remote returns an empty list both when the
 // attribute is unset and when it is an empty list, so an empty result keeps the form of the prior value:
 // null if it was unset, an empty list if it was an empty list.
@@ -234,7 +404,7 @@ func urlsFromDomain(remote []string, prior []string) []string {
 // appClientResourceDataFromDomain sets state from the remote app client.
 // prior is the plan or prior state, used to keep empty URL lists as null or empty lists.
 // Pass an empty model when there is no prior value, such as on import.
-func appClientResourceDataFromDomain(domain central_cognito.AppClient, prior AppClientResourceModel, state *AppClientResourceModel) {
+func appClientResourceDataFromDomain(domain central_cognito.AppClient, prior AppClientResourceModel, state *AppClientResourceModel) diag.Diagnostics {
 	state.Id = types.StringValue(domain.Name)
 	state.Name = types.StringValue(domain.Name)
 	state.Scopes = domain.Scopes
@@ -254,6 +424,17 @@ func appClientResourceDataFromDomain(domain central_cognito.AppClient, prior App
 	if domain.ClientSecret != nil {
 		state.ClientSecret = types.StringValue(*domain.ClientSecret)
 	}
+
+	autoRotation, diags := autoRotationFromDomain(domain.AutoRotation, prior.AutoRotation)
+	state.AutoRotation = autoRotation
+
+	if domain.ClientSecretArn != nil {
+		state.ClientSecretArn = types.StringValue(*domain.ClientSecretArn)
+	} else {
+		state.ClientSecretArn = types.StringNull()
+	}
+
+	return diags
 }
 
 func (r AppClientResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -271,6 +452,17 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 	var appClient central_cognito.AppClient
 	data.toDomain(&appClient)
 
+	// The config leaves out the defaults, so the rotation is read from the plan
+	var plannedRotation types.Object
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("auto_rotation"), &plannedRotation)...)
+	data.AutoRotation = plannedRotation
+
+	appClient.AutoRotation, diags = autoRotationToDomain(ctx, plannedRotation)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var createdAppClient, err = r.client.CreateAppClient(appClient)
 	if err != nil {
 		diags = diag.Diagnostics{}
@@ -284,7 +476,7 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 	}
 
 	var createdAppClientResource AppClientResourceModel
-	appClientResourceDataFromDomain(*createdAppClient, data, &createdAppClientResource)
+	resp.Diagnostics.Append(appClientResourceDataFromDomain(*createdAppClient, data, &createdAppClientResource)...)
 
 	diags = resp.State.Set(ctx, &createdAppClientResource)
 	resp.Diagnostics.Append(diags...)
@@ -313,7 +505,10 @@ func (r AppClientResource) Read(ctx context.Context, req resource.ReadRequest, r
 	}
 
 	var newState AppClientResourceModel
-	appClientResourceDataFromDomain(server, data, &newState)
+	resp.Diagnostics.Append(appClientResourceDataFromDomain(server, data, &newState)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	diags = resp.State.Set(ctx, &newState)
 	resp.Diagnostics.Append(diags...)
@@ -343,11 +538,25 @@ func (r AppClientResource) Update(ctx context.Context, req resource.UpdateReques
 	var appClient central_cognito.AppClient
 	data.toDomain(&appClient)
 
-	err := r.client.UpdateAppClient(state.Name.ValueString(), central_cognito.AppClientUpdateRequest{
+	// Only sent when it is in the config, since the API keeps the current rotation when it is left out
+	var configuredRotation types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_rotation"), &configuredRotation)...)
+
+	var rotation *central_cognito.AutoRotation
+	if !configuredRotation.IsNull() {
+		rotation, diags = autoRotationToDomain(ctx, data.AutoRotation)
+		resp.Diagnostics.Append(diags...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	updatedAppClient, err := r.client.UpdateAppClient(state.Name.ValueString(), central_cognito.AppClientUpdateRequest{
 		Name:         appClient.Name,
 		Scopes:       appClient.Scopes,
 		CallbackUrls: appClient.CallbackUrls,
 		LogoutUrls:   appClient.LogoutUrls,
+		AutoRotation: rotation,
 	})
 	if err != nil {
 		diags = diag.Diagnostics{}
@@ -357,6 +566,16 @@ func (r AppClientResource) Update(ctx context.Context, req resource.UpdateReques
 		)
 		resp.Diagnostics.Append(diags...)
 		return
+	}
+
+	// The plan has these unknown when the update can change them
+	var remote AppClientResourceModel
+	resp.Diagnostics.Append(appClientResourceDataFromDomain(*updatedAppClient, data, &remote)...)
+	if data.AutoRotation.IsUnknown() {
+		data.AutoRotation = remote.AutoRotation
+	}
+	if data.ClientSecretArn.IsUnknown() {
+		data.ClientSecretArn = remote.ClientSecretArn
 	}
 
 	diags = resp.State.Set(ctx, &data)
@@ -411,7 +630,10 @@ func (r AppClientResource) ImportState(ctx context.Context, req resource.ImportS
 	}
 
 	var appClientData AppClientResourceModel
-	appClientResourceDataFromDomain(importedAppClient, AppClientResourceModel{}, &appClientData)
+	resp.Diagnostics.Append(appClientResourceDataFromDomain(importedAppClient, AppClientResourceModel{}, &appClientData)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 
 	resp.State.Set(ctx, &appClientData)
 }

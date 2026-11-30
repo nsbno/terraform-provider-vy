@@ -6,8 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
@@ -308,5 +310,172 @@ func TestAppClientResourceDataFromDomain_UsesRemoteUrlsWhenSet(t *testing.T) {
 	}
 	if len(state.LogoutUrls) != 1 || state.LogoutUrls[0] != "https://example.com/logout" {
 		t.Errorf("expected logout_urls from remote, got %v", state.LogoutUrls)
+	}
+}
+
+func autoRotationObject(enabled bool, scheduleDays int64) types.Object {
+	return types.ObjectValueMust(autoRotationAttributeTypes, map[string]attr.Value{
+		"enabled":       types.BoolValue(enabled),
+		"schedule_days": types.Int64Value(scheduleDays),
+	})
+}
+
+func TestAutoRotationFromDomain_ReadsTheRemoteRotation(t *testing.T) {
+	remote := &central_cognito.AutoRotation{Enabled: true, Schedule: "rate(90 days)"}
+
+	rotation, diags := autoRotationFromDomain(remote, types.ObjectNull(autoRotationAttributeTypes))
+
+	if diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	if !rotation.Equal(autoRotationObject(true, 90)) {
+		t.Errorf("expected rotation every 90 days, got %v", rotation)
+	}
+}
+
+func TestAutoRotationFromDomain_IsNullForAClientWithoutRotation(t *testing.T) {
+	rotation, _ := autoRotationFromDomain(nil, types.ObjectNull(autoRotationAttributeTypes))
+
+	if !rotation.IsNull() {
+		t.Errorf("expected no rotation, got %v", rotation)
+	}
+}
+
+// A client created with rotation turned off has no secret in Secrets Manager, so the remote has no rotation
+func TestAutoRotationFromDomain_KeepsARotationThatIsTurnedOff(t *testing.T) {
+	prior := autoRotationObject(false, 30)
+
+	rotation, _ := autoRotationFromDomain(nil, prior)
+
+	if !rotation.Equal(prior) {
+		t.Errorf("expected the rotation to stay turned off, got %v", rotation)
+	}
+}
+
+func TestAutoRotationFromDomain_DropsARotationThatIsNoLongerThere(t *testing.T) {
+	rotation, _ := autoRotationFromDomain(nil, autoRotationObject(true, 30))
+
+	if !rotation.IsNull() {
+		t.Errorf("expected no rotation, got %v", rotation)
+	}
+}
+
+func TestAutoRotationToDomain_SendsNothingWhenUnsetOrUnknown(t *testing.T) {
+	for _, rotation := range []types.Object{
+		types.ObjectNull(autoRotationAttributeTypes),
+		types.ObjectUnknown(autoRotationAttributeTypes),
+	} {
+		domain, diags := autoRotationToDomain(context.Background(), rotation)
+		if diags.HasError() {
+			t.Fatalf("unexpected error: %v", diags)
+		}
+		if domain != nil {
+			t.Errorf("expected no rotation to be sent for %v, got %+v", rotation, domain)
+		}
+	}
+}
+
+func TestAutoRotationFromDomain_ReadsASingleDay(t *testing.T) {
+	rotation, diags := autoRotationFromDomain(
+		&central_cognito.AutoRotation{Enabled: true, Schedule: "rate(1 day)"},
+		types.ObjectNull(autoRotationAttributeTypes),
+	)
+
+	if diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+	if !rotation.Equal(autoRotationObject(true, 1)) {
+		t.Errorf("expected rotation every day, got %v", rotation)
+	}
+}
+
+// Only days can be set in Terraform, so a schedule set outside it in hours or cron fails loudly
+func TestAutoRotationFromDomain_FailsOnAScheduleThatIsNotInDays(t *testing.T) {
+	for _, schedule := range []string{"rate(12 hours)", "cron(0 8 1 * ? *)"} {
+		_, diags := autoRotationFromDomain(
+			&central_cognito.AutoRotation{Enabled: true, Schedule: schedule},
+			types.ObjectNull(autoRotationAttributeTypes),
+		)
+
+		if !diags.HasError() {
+			t.Errorf("expected an error for %s", schedule)
+		}
+	}
+}
+
+func TestScheduleFromDays_UsesTheSingularForOneDay(t *testing.T) {
+	if schedule := scheduleFromDays(1); schedule != "rate(1 day)" {
+		t.Errorf("expected rate(1 day), got %s", schedule)
+	}
+	if schedule := scheduleFromDays(30); schedule != "rate(30 days)" {
+		t.Errorf("expected rate(30 days), got %s", schedule)
+	}
+}
+
+func TestAutoRotationToDomain_SendsTheRotation(t *testing.T) {
+	domain, diags := autoRotationToDomain(context.Background(), autoRotationObject(false, 7))
+	if diags.HasError() {
+		t.Fatalf("unexpected error: %v", diags)
+	}
+
+	if domain == nil || *domain != (central_cognito.AutoRotation{Enabled: false, Schedule: "rate(7 days)"}) {
+		t.Errorf("expected rotation turned off every 7 days, got %+v", domain)
+	}
+}
+
+// planWithRotation returns a plan with only the rotation set
+func planWithRotation(t *testing.T, rotation types.Object) tfsdk.Plan {
+	t.Helper()
+	ctx := context.Background()
+
+	var schemaResponse fwresource.SchemaResponse
+	(&AppClientResource{}).Schema(ctx, fwresource.SchemaRequest{}, &schemaResponse)
+
+	plan := tfsdk.Plan{
+		Schema: schemaResponse.Schema,
+		Raw:    tftypes.NewValue(schemaResponse.Schema.Type().TerraformType(ctx), nil),
+	}
+	if diags := plan.Set(ctx, &AppClientResourceModel{AutoRotation: rotation}); diags.HasError() {
+		t.Fatalf("unexpected error setting plan: %v", diags)
+	}
+
+	return plan
+}
+
+func TestClientSecretArnModifier(t *testing.T) {
+	arn := types.StringValue("arn:aws:secretsmanager:eu-west-1:123456789012:secret:cognito-idp!cid-AbCdEf")
+
+	testCases := []struct {
+		name     string
+		state    types.String
+		rotation types.Object
+		expected types.String
+	}{
+		{"keeps the ARN once it is set", arn, autoRotationObject(false, 30), arn},
+		{"is unknown when rotation is turned on", types.StringNull(), autoRotationObject(true, 30), types.StringUnknown()},
+		{"is unknown when the rotation is unknown", types.StringNull(), types.ObjectUnknown(autoRotationAttributeTypes), types.StringUnknown()},
+		{"stays null when rotation is turned off", types.StringNull(), autoRotationObject(false, 30), types.StringNull()},
+		{"stays null without rotation", types.StringNull(), types.ObjectNull(autoRotationAttributeTypes), types.StringNull()},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			request := planmodifier.StringRequest{
+				Path:       path.Root("client_secret_arn"),
+				Plan:       planWithRotation(t, tc.rotation),
+				StateValue: tc.state,
+				PlanValue:  types.StringUnknown(),
+			}
+			response := planmodifier.StringResponse{PlanValue: request.PlanValue}
+
+			clientSecretArnModifier{}.PlanModifyString(context.Background(), request, &response)
+
+			if response.Diagnostics.HasError() {
+				t.Fatalf("unexpected error: %v", response.Diagnostics)
+			}
+			if !response.PlanValue.Equal(tc.expected) {
+				t.Errorf("expected %v, got %v", tc.expected, response.PlanValue)
+			}
+		})
 	}
 }
