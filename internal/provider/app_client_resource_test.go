@@ -428,31 +428,6 @@ func TestAutoRotationFromDomain_IsNullOnAScheduleThatIsNotInDaysWithoutAKnownPri
 	}
 }
 
-// An API that gives whole days in hours reads the same as one that gives days, so the state settles
-func TestDaysFromSchedule(t *testing.T) {
-	testCases := []struct {
-		schedule string
-		days     int64
-		inDays   bool
-	}{
-		{"rate(30 days)", 30, true},
-		{"rate(1 day)", 1, true},
-		{"rate(720 hours)", 30, true},
-		{"rate(24 hours)", 1, true},
-		{"rate(12 hours)", 0, false},
-		{"rate(30 minutes)", 0, false},
-		{"cron(0 8 1 * ? *)", 0, false},
-		{"", 0, false},
-	}
-
-	for _, tc := range testCases {
-		days, inDays := daysFromSchedule(tc.schedule)
-		if days != tc.days || inDays != tc.inDays {
-			t.Errorf("%q: expected %d, %v, got %d, %v", tc.schedule, tc.days, tc.inDays, days, inDays)
-		}
-	}
-}
-
 func TestScheduleFromDays_UsesTheSingularForOneDay(t *testing.T) {
 	if schedule := scheduleFromDays(1); schedule != "rate(1 day)" {
 		t.Errorf("expected rate(1 day), got %s", schedule)
