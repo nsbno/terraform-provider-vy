@@ -386,8 +386,8 @@ func scheduleFromDays(days int64) string {
 
 // autoRotationFromDomain returns the rotation from the remote. The remote has no rotation for a client
 // whose secret was never put in Secrets Manager, so a prior rotation that is turned off is kept.
-// A schedule that isn't a number of days, such as one set outside Terraform, is a warning and keeps the
-// prior rotation, so that refresh still works and a later apply can overwrite the schedule.
+// A schedule that isn't a number of days, such as one set outside Terraform, is a warning. The state then
+// has no schedule_days, so that refresh still works and the next plan shows the change that sets it.
 func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Object) (types.Object, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -405,14 +405,19 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 			path.Root("auto_rotation").AtName("schedule_days"),
 			"Unsupported rotation schedule",
 			fmt.Sprintf("The client secret rotates on the schedule %q, which isn't a number of days, "+
-				"so Terraform keeps the rotation it already has. Setting `auto_rotation` and applying replaces the schedule.", remote.Schedule),
+				"so Terraform can't show it in days. The next plan sets the schedule from `auto_rotation`.", remote.Schedule),
 		)
 
-		if prior.IsUnknown() {
+		// Without a prior, as on import, there is nothing to compare with
+		if prior.IsNull() || prior.IsUnknown() {
 			return types.ObjectNull(autoRotationAttributeTypes), diags
 		}
 
-		return prior, diags
+		// The schedule is left out of the state, so it differs from any config and the next plan sets it
+		return types.ObjectValueMust(autoRotationAttributeTypes, map[string]attr.Value{
+			"enabled":       types.BoolValue(remote.Enabled),
+			"schedule_days": types.Int64Null(),
+		}), diags
 	}
 
 	days, _ := strconv.ParseInt(match[1], 10, 64)
@@ -525,18 +530,19 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 	var createdAppClientResource AppClientResourceModel
 	resp.Diagnostics.Append(appClientResourceDataFromDomain(*createdAppClient, data, &createdAppClientResource)...)
 
-	diags = resp.State.Set(ctx, &createdAppClientResource)
-	resp.Diagnostics.Append(diags...)
-
-	// The state has what the API returned, so the client is tracked and can be fixed with a new apply
+	// The API did not return the rotation, so the state keeps the planned one. The next plan then
+	// updates the client in place, and the client is not tainted.
 	if appClient.AutoRotation != nil && appClient.AutoRotation.Enabled && createdAppClient.AutoRotation == nil {
-		resp.Diagnostics.AddAttributeError(
+		createdAppClientResource.AutoRotation = plannedRotation
+		resp.Diagnostics.AddAttributeWarning(
 			path.Root("auto_rotation"),
 			"Client secret rotation was not turned on",
 			"The app client was created, but the API did not return a rotation for it. "+
-				"The API may not support `auto_rotation` yet, or the client has no secret.",
+				"The API may not support `auto_rotation` yet. The next plan tries to turn it on.",
 		)
 	}
+
+	resp.Diagnostics.Append(resp.State.Set(ctx, &createdAppClientResource)...)
 }
 
 func (r AppClientResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -692,5 +698,5 @@ func (r AppClientResource) ImportState(ctx context.Context, req resource.ImportS
 		return
 	}
 
-	resp.State.Set(ctx, &appClientData)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &appClientData)...)
 }

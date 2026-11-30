@@ -389,9 +389,13 @@ func TestAutoRotationFromDomain_ReadsASingleDay(t *testing.T) {
 	}
 }
 
-// Only days can be set in Terraform, so a schedule set outside it in hours or cron warns and keeps the prior rotation
-func TestAutoRotationFromDomain_WarnsAndKeepsThePriorOnAScheduleThatIsNotInDays(t *testing.T) {
+// Only days can be set in Terraform, so a schedule set outside it in hours or cron warns and leaves out the days
+func TestAutoRotationFromDomain_WarnsAndLeavesOutTheDaysOnAScheduleThatIsNotInDays(t *testing.T) {
 	prior := autoRotationObject(true, 30)
+	expected := types.ObjectValueMust(autoRotationAttributeTypes, map[string]attr.Value{
+		"enabled":       types.BoolValue(true),
+		"schedule_days": types.Int64Null(),
+	})
 
 	for _, schedule := range []string{"rate(12 hours)", "cron(0 8 1 * ? *)", ""} {
 		rotation, diags := autoRotationFromDomain(
@@ -405,8 +409,8 @@ func TestAutoRotationFromDomain_WarnsAndKeepsThePriorOnAScheduleThatIsNotInDays(
 		if diags.WarningsCount() != 1 {
 			t.Errorf("expected a warning for %q, got %v", schedule, diags)
 		}
-		if !rotation.Equal(prior) {
-			t.Errorf("expected the prior rotation for %q, got %v", schedule, rotation)
+		if !rotation.Equal(expected) {
+			t.Errorf("expected no days for %q, got %v", schedule, rotation)
 		}
 	}
 }
@@ -418,8 +422,8 @@ func TestAutoRotationFromDomain_IsNullOnAScheduleThatIsNotInDaysWithoutAKnownPri
 		if diags.HasError() {
 			t.Errorf("unexpected error: %v", diags)
 		}
-		if rotation.IsUnknown() {
-			t.Errorf("expected a known value, got %v", rotation)
+		if !rotation.IsNull() || !rotation.Type(context.Background()).Equal(types.ObjectType{AttrTypes: autoRotationAttributeTypes}) {
+			t.Errorf("expected a typed null, got %v", rotation)
 		}
 	}
 }
@@ -524,7 +528,8 @@ func TestAppClientValidateConfig_RejectsRotationOnAClientWithoutASecret(t *testi
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config := tfsdk.Config{
+			// A State has a Set, so it fills the raw value of the config
+			state := tfsdk.State{
 				Schema: schemaResponse.Schema,
 				Raw:    tftypes.NewValue(schemaResponse.Schema.Type().TerraformType(ctx), nil),
 			}
@@ -533,9 +538,10 @@ func TestAppClientValidateConfig_RejectsRotationOnAClientWithoutASecret(t *testi
 				GenerateSecret: tc.generate,
 				AutoRotation:   tc.rotation,
 			}
-			if diags := config.Set(ctx, model); diags.HasError() {
+			if diags := state.Set(ctx, model); diags.HasError() {
 				t.Fatalf("unexpected error setting config: %v", diags)
 			}
+			config := tfsdk.Config{Schema: state.Schema, Raw: state.Raw}
 
 			var response fwresource.ValidateConfigResponse
 			(&AppClientResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: config}, &response)
