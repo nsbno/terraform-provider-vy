@@ -26,6 +26,66 @@ resource "vy_app_client" "backend_application" {
 }
 ```
 
+## Rotating the Client Secret
+With `auto_rotation`, Secrets Manager rotates the client secret on a schedule, by default every 30 days.
+The secret is then stored in Secrets Manager in the shared Cognito account, and only your account can read it.
+
+- Read the secret from `client_secret_arn` when your application needs it, with a short cache.
+  `client_secret` is only updated on the next refresh, so it is outdated after a rotation.
+- The secret is a JSON object, and the client secret is in `clientSecretValue`.
+- After a rotation, the previous secret works until the next rotation.
+- You can rotate the secret right away with `aws secretsmanager rotate-secret --secret-id <client_secret_arn>`.
+  After a leak, rotate twice, about five minutes apart, so the leaked secret stops working.
+- Leaving out `auto_rotation` keeps the current rotation. Set `enabled = false` to stop it, which keeps the secret in Secrets Manager.
+
+```terraform
+resource "vy_app_client" "backend_application" {
+  name = "infrademo-backend.vydev.io"
+  type = "backend"
+
+  scopes = [
+    "https://infrademo.vydev.io/demo/read"
+  ]
+
+  auto_rotation = {
+    enabled       = true
+    schedule_days = 30
+  }
+}
+
+# The application reads the secret from Secrets Manager, so it always gets the current one
+data "aws_iam_policy_document" "read_client_secret" {
+  statement {
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [vy_app_client.backend_application.client_secret_arn]
+  }
+
+  statement {
+    actions   = ["kms:Decrypt"]
+    resources = ["*"]
+
+    # The key is in the shared Cognito account, so the conditions limit it to this secret
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["secretsmanager.eu-west-1.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:EncryptionContext:SecretARN"
+      values   = [vy_app_client.backend_application.client_secret_arn]
+    }
+  }
+}
+
+# The role the application runs as
+resource "aws_iam_role_policy" "read_client_secret" {
+  role   = aws_iam_role.application.name
+  policy = data.aws_iam_policy_document.read_client_secret.json
+}
+```
+
 ## Frontend App Client Usage
 If you want to user authenticate with the shared Cognito user pool, you define an app client of type `frontend`.
 This will set up a OAuth 2.0 grant type of: `authorization code grant` or `implicit grant`.
@@ -70,6 +130,7 @@ resource "vy_app_client" "client" {
 
 ### Optional
 
+- `auto_rotation` (Attributes) Rotates the client secret automatically. Only for clients with a secret. The secret is then stored in Secrets Manager, where your account can read it with `client_secret_arn`. Leaving this out keeps the current rotation, so set `enabled = false` to stop it. Stopping keeps the secret in Secrets Manager. (see [below for nested schema](#nestedatt--auto_rotation))
 - `callback_urls` (List of String) Callback URLs to use. Used together with `type` set to `frontend`.
 - `generate_secret` (Boolean) Should a secret be generated? Automatically set by `type`, but you're able to override it with this option.
 - `logout_urls` (List of String) Logout URLs to use. Used together with `type` set to `frontend`.
@@ -79,7 +140,16 @@ resource "vy_app_client" "client" {
 
 - `client_id` (String) The ID used for your client to authenticate itself.
 - `client_secret` (String, Sensitive) A secret used for your client to authenticate itself. Only populated when using the `backend` type.
+- `client_secret_arn` (String) The ARN of the secret in Secrets Manager that holds the client secret, once `auto_rotation` is turned on. Read the secret from there, since `client_secret` is outdated after a rotation until the next refresh.
 - `id` (String) The ID of this resource.
+
+<a id="nestedatt--auto_rotation"></a>
+### Nested Schema for `auto_rotation`
+
+Optional:
+
+- `enabled` (Boolean) Whether the secret rotates. Defaults to `true`.
+- `schedule_days` (Number) How many days there are between rotations, from 1 to 1000. Defaults to `30`.
 
 ## Import
 
