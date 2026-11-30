@@ -120,6 +120,14 @@ func (api *FakeCentralCognitoAPI) handleCreateAppClient(w http.ResponseWriter, r
 		ac.ClientSecret = &secret
 	}
 
+	// Rotation is opt-in, and a client created without it has no rotation settings
+	if ac.AutoRotation != nil && !ac.AutoRotation.Enabled {
+		ac.AutoRotation = nil
+	}
+	if ac.AutoRotation != nil {
+		ac.ClientSecretArn = fakeSecretArn(clientID)
+	}
+
 	api.AppClients[ac.Name] = ac
 	respondWithJSON(w, http.StatusCreated, ac)
 }
@@ -149,9 +157,22 @@ func (api *FakeCentralCognitoAPI) handleUpdateAppClient(w http.ResponseWriter, r
 	existing.Scopes = req.Scopes
 	existing.CallbackUrls = req.CallbackUrls
 	existing.LogoutUrls = req.LogoutUrls
+
+	// A missing rotation keeps the current one, and turning it on publishes the secret once
+	if req.AutoRotation != nil && (req.AutoRotation.Enabled || existing.AutoRotation != nil) {
+		existing.AutoRotation = req.AutoRotation
+		if existing.ClientSecretArn == nil {
+			existing.ClientSecretArn = fakeSecretArn(*existing.ClientId)
+		}
+	}
 	api.AppClients[existing.Name] = existing
 
 	respondWithJSON(w, http.StatusOK, existing)
+}
+
+func fakeSecretArn(clientID string) *string {
+	arn := "arn:aws:secretsmanager:eu-west-1:123456789012:secret:cognito-idp!" + clientID + "-AbCdEf"
+	return &arn
 }
 
 func (api *FakeCentralCognitoAPI) handleDeleteAppClient(w http.ResponseWriter, name string) {

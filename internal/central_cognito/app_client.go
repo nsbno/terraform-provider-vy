@@ -12,6 +12,12 @@ import (
 	"github.com/nsbno/terraform-provider-vy/internal/aws_auth"
 )
 
+// AutoRotation is how Secrets Manager rotates the client secret of an app client
+type AutoRotation struct {
+	Enabled  bool   `json:"enabled"`
+	Schedule string `json:"schedule"`
+}
+
 type AppClient struct {
 	Name           string   `json:"name"`
 	Scopes         []string `json:"scopes"`
@@ -21,6 +27,10 @@ type AppClient struct {
 	LogoutUrls     []string `json:"logout_urls"`
 	ClientId       *string  `json:"client_id"`
 	ClientSecret   *string  `json:"client_secret"`
+	// Set when Cognito stores the secret in Secrets Manager
+	ClientSecretArn *string `json:"client_secret_arn,omitempty"`
+	// Only returned for a client with a secret in Secrets Manager. nil creates a client without rotation
+	AutoRotation *AutoRotation `json:"auto_rotation,omitempty"`
 }
 
 type AppClientUpdateRequest struct {
@@ -28,6 +38,8 @@ type AppClientUpdateRequest struct {
 	Scopes       []string `json:"scopes"`
 	CallbackUrls []string `json:"callback_urls"`
 	LogoutUrls   []string `json:"logout_urls"`
+	// nil keeps the current rotation
+	AutoRotation *AutoRotation `json:"auto_rotation,omitempty"`
 }
 
 func (c Client) ReadAppClient(name string, server *AppClient) error {
@@ -121,7 +133,7 @@ func (c Client) CreateAppClient(server AppClient) (*AppClient, error) {
 	return &createdAppClient, nil
 }
 
-func (c Client) UpdateAppClient(currentName string, updateRequest AppClientUpdateRequest) error {
+func (c Client) UpdateAppClient(currentName string, updateRequest AppClientUpdateRequest) (*AppClient, error) {
 	protocol := "https://"
 	if c.HTTPClient != nil {
 		protocol = "http://"
@@ -131,7 +143,7 @@ func (c Client) UpdateAppClient(currentName string, updateRequest AppClientUpdat
 
 	err := json.NewEncoder(&data).Encode(updateRequest)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	request, err := http.NewRequest(
@@ -140,7 +152,7 @@ func (c Client) UpdateAppClient(currentName string, updateRequest AppClientUpdat
 		&data,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	var response *http.Response
@@ -150,17 +162,24 @@ func (c Client) UpdateAppClient(currentName string, updateRequest AppClientUpdat
 		response, err = aws_auth.SignedRequest(request)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if response.StatusCode != 200 {
-		defer response.Body.Close()
 
+	defer response.Body.Close()
+
+	if response.StatusCode != 200 {
 		body, _ := io.ReadAll(response.Body)
 
-		return errors.New(errorMessageFromResponse(response.StatusCode, body))
+		return nil, errors.New(errorMessageFromResponse(response.StatusCode, body))
 	}
 
-	return nil
+	var updatedAppClient AppClient
+	err = json.NewDecoder(response.Body).Decode(&updatedAppClient)
+	if err != nil {
+		return nil, err
+	}
+
+	return &updatedAppClient, nil
 }
 
 func (c Client) DeleteAppClient(name string) error {
