@@ -389,16 +389,37 @@ func TestAutoRotationFromDomain_ReadsASingleDay(t *testing.T) {
 	}
 }
 
-// Only days can be set in Terraform, so a schedule set outside it in hours or cron fails loudly
-func TestAutoRotationFromDomain_FailsOnAScheduleThatIsNotInDays(t *testing.T) {
-	for _, schedule := range []string{"rate(12 hours)", "cron(0 8 1 * ? *)"} {
-		_, diags := autoRotationFromDomain(
+// Only days can be set in Terraform, so a schedule set outside it in hours or cron warns and keeps the prior rotation
+func TestAutoRotationFromDomain_WarnsAndKeepsThePriorOnAScheduleThatIsNotInDays(t *testing.T) {
+	prior := autoRotationObject(true, 30)
+
+	for _, schedule := range []string{"rate(12 hours)", "cron(0 8 1 * ? *)", ""} {
+		rotation, diags := autoRotationFromDomain(
 			&central_cognito.AutoRotation{Enabled: true, Schedule: schedule},
-			types.ObjectNull(autoRotationAttributeTypes),
+			prior,
 		)
 
-		if !diags.HasError() {
-			t.Errorf("expected an error for %s", schedule)
+		if diags.HasError() {
+			t.Errorf("expected no error for %q, got %v", schedule, diags)
+		}
+		if diags.WarningsCount() != 1 {
+			t.Errorf("expected a warning for %q, got %v", schedule, diags)
+		}
+		if !rotation.Equal(prior) {
+			t.Errorf("expected the prior rotation for %q, got %v", schedule, rotation)
+		}
+	}
+}
+
+func TestAutoRotationFromDomain_IsNullOnAScheduleThatIsNotInDaysWithoutAKnownPrior(t *testing.T) {
+	for _, prior := range []types.Object{types.ObjectNull(autoRotationAttributeTypes), types.ObjectUnknown(autoRotationAttributeTypes)} {
+		rotation, diags := autoRotationFromDomain(&central_cognito.AutoRotation{Enabled: true, Schedule: "rate(12 hours)"}, prior)
+
+		if diags.HasError() {
+			t.Errorf("unexpected error: %v", diags)
+		}
+		if rotation.IsUnknown() {
+			t.Errorf("expected a known value, got %v", rotation)
 		}
 	}
 }
@@ -475,6 +496,52 @@ func TestClientSecretArnModifier(t *testing.T) {
 			}
 			if !response.PlanValue.Equal(tc.expected) {
 				t.Errorf("expected %v, got %v", tc.expected, response.PlanValue)
+			}
+		})
+	}
+}
+
+func TestAppClientValidateConfig_RejectsRotationOnAClientWithoutASecret(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResponse fwresource.SchemaResponse
+	(&AppClientResource{}).Schema(ctx, fwresource.SchemaRequest{}, &schemaResponse)
+
+	testCases := []struct {
+		name          string
+		clientType    string
+		generate      types.Bool
+		rotation      types.Object
+		expectedError bool
+	}{
+		{"frontend with rotation on", "frontend", types.BoolNull(), autoRotationObject(true, 30), true},
+		{"backend with generate_secret off", "backend", types.BoolValue(false), autoRotationObject(true, 30), true},
+		{"frontend with generate_secret on", "frontend", types.BoolValue(true), autoRotationObject(true, 30), false},
+		{"backend with rotation on", "backend", types.BoolNull(), autoRotationObject(true, 30), false},
+		{"frontend with rotation off", "frontend", types.BoolNull(), autoRotationObject(false, 30), false},
+		{"frontend without rotation", "frontend", types.BoolNull(), types.ObjectNull(autoRotationAttributeTypes), false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := tfsdk.Config{
+				Schema: schemaResponse.Schema,
+				Raw:    tftypes.NewValue(schemaResponse.Schema.Type().TerraformType(ctx), nil),
+			}
+			model := &AppClientResourceModel{
+				Type:           types.StringValue(tc.clientType),
+				GenerateSecret: tc.generate,
+				AutoRotation:   tc.rotation,
+			}
+			if diags := config.Set(ctx, model); diags.HasError() {
+				t.Fatalf("unexpected error setting config: %v", diags)
+			}
+
+			var response fwresource.ValidateConfigResponse
+			(&AppClientResource{}).ValidateConfig(ctx, fwresource.ValidateConfigRequest{Config: config}, &response)
+
+			if response.Diagnostics.HasError() != tc.expectedError {
+				t.Errorf("expected error %v, got %v", tc.expectedError, response.Diagnostics)
 			}
 		})
 	}

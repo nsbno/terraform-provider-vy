@@ -91,6 +91,48 @@ func (m clientSecretArnModifier) PlanModifyString(ctx context.Context, req planm
 	}
 }
 
+var _ resource.ResourceWithValidateConfig = &AppClientResource{}
+
+// ValidateConfig rejects turning on `auto_rotation` for a client that has no secret
+func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var rotation types.Object
+	var clientType types.String
+	var generateSecret types.Bool
+
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_rotation"), &rotation)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &clientType)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("generate_secret"), &generateSecret)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if rotation.IsNull() || rotation.IsUnknown() || clientType.IsUnknown() || generateSecret.IsUnknown() {
+		return
+	}
+
+	// An omitted `enabled` is null in the config and defaults to true
+	enabled, _ := rotation.Attributes()["enabled"].(types.Bool)
+	if enabled.IsUnknown() || (!enabled.IsNull() && !enabled.ValueBool()) {
+		return
+	}
+
+	var hasNoSecret bool
+	if !generateSecret.IsNull() {
+		hasNoSecret = !generateSecret.ValueBool()
+	} else {
+		hasNoSecret = clientType.ValueString() == "frontend"
+	}
+
+	if hasNoSecret {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("auto_rotation"),
+			"Client has no secret to rotate",
+			"`auto_rotation` is only for clients with a secret. Use the `backend` type or set `generate_secret = true`, "+
+				"or set `auto_rotation = { enabled = false }`.",
+		)
+	}
+}
+
 // The API's schedule for a number of days, like rate(30 days)
 var scheduleInDaysPattern = regexp.MustCompile(`^rate\((\d+) days?\)$`)
 
@@ -344,7 +386,8 @@ func scheduleFromDays(days int64) string {
 
 // autoRotationFromDomain returns the rotation from the remote. The remote has no rotation for a client
 // whose secret was never put in Secrets Manager, so a prior rotation that is turned off is kept.
-// A schedule that isn't a number of days, such as one set outside Terraform, is an error.
+// A schedule that isn't a number of days, such as one set outside Terraform, is a warning and keeps the
+// prior rotation, so that refresh still works and a later apply can overwrite the schedule.
 func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Object) (types.Object, diag.Diagnostics) {
 	var diags diag.Diagnostics
 
@@ -358,14 +401,18 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 
 	match := scheduleInDaysPattern.FindStringSubmatch(remote.Schedule)
 	if match == nil {
-		diags.AddAttributeError(
+		diags.AddAttributeWarning(
 			path.Root("auto_rotation").AtName("schedule_days"),
 			"Unsupported rotation schedule",
-			fmt.Sprintf("The client secret rotates on the schedule %q, which isn't a number of days. "+
-				"Set it to a number of days, like rate(30 days), in Secrets Manager.", remote.Schedule),
+			fmt.Sprintf("The client secret rotates on the schedule %q, which isn't a number of days, "+
+				"so Terraform keeps the rotation it already has. Setting `auto_rotation` and applying replaces the schedule.", remote.Schedule),
 		)
 
-		return types.ObjectNull(autoRotationAttributeTypes), diags
+		if prior.IsUnknown() {
+			return types.ObjectNull(autoRotationAttributeTypes), diags
+		}
+
+		return prior, diags
 	}
 
 	days, _ := strconv.ParseInt(match[1], 10, 64)
@@ -480,6 +527,16 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 
 	diags = resp.State.Set(ctx, &createdAppClientResource)
 	resp.Diagnostics.Append(diags...)
+
+	// The state has what the API returned, so the client is tracked and can be fixed with a new apply
+	if appClient.AutoRotation != nil && appClient.AutoRotation.Enabled && createdAppClient.AutoRotation == nil {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("auto_rotation"),
+			"Client secret rotation was not turned on",
+			"The app client was created, but the API did not return a rotation for it. "+
+				"The API may not support `auto_rotation` yet, or the client has no secret.",
+		)
+	}
 }
 
 func (r AppClientResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
