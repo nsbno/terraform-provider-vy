@@ -542,6 +542,12 @@ func (r AppClientResource) Create(ctx context.Context, req resource.CreateReques
 		)
 	}
 
+	// A schedule that isn't in days, such as one the API normalizes, can't be put back in the state as planned
+	if appClient.AutoRotation != nil && createdAppClient.AutoRotation != nil &&
+		!scheduleInDaysPattern.MatchString(createdAppClient.AutoRotation.Schedule) {
+		createdAppClientResource.AutoRotation = plannedRotation
+	}
+
 	resp.Diagnostics.Append(resp.State.Set(ctx, &createdAppClientResource)...)
 }
 
