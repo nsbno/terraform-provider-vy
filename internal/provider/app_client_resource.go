@@ -91,6 +91,88 @@ func (m clientSecretArnModifier) PlanModifyString(ctx context.Context, req planm
 	}
 }
 
+var _ resource.ResourceWithModifyPlan = &AppClientResource{}
+
+// ModifyPlan warns when `auto_rotation` is left out of the config of a client that has rotation turned on.
+// Leaving it out keeps the rotation, so the plan has no change, and someone who removes the block to stop
+// the rotation wouldn't see that it goes on.
+func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to warn about when the client is created or destroyed
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var configured, current types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_rotation"), &configured)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("auto_rotation"), &current)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !configured.IsNull() || !isTurnedOn(current) {
+		return
+	}
+
+	// A replaced client is created from the configuration, so it gets no rotation. The attribute modifiers
+	// have not added their paths to resp.RequiresReplace yet, so look at what changes instead.
+	if replacesClient(ctx, req, resp) {
+		// A new client without a secret has no rotation to keep, and ValidateConfig rejects `auto_rotation` on it
+		var clientType types.String
+		var generateSecret types.Bool
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &clientType)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("generate_secret"), &generateSecret)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if !clientType.IsUnknown() && !generateSecret.IsUnknown() && clientHasNoSecret(clientType, generateSecret) {
+			return
+		}
+
+		resp.Diagnostics.AddAttributeWarning(
+			path.Root("auto_rotation"),
+			"The new client will not rotate its secret",
+			"This change replaces the client, and `auto_rotation` is not in the configuration, so the new client "+
+				"gets no rotation. Add `auto_rotation` to keep the rotation on the new client.",
+		)
+
+		return
+	}
+
+	resp.Diagnostics.AddAttributeWarning(
+		path.Root("auto_rotation"),
+		"Client secret rotation is still on",
+		"`auto_rotation` is not in the configuration, but the client secret is still rotated. "+
+			"Removing the block does not stop the rotation. Set `auto_rotation = { enabled = false }` to stop it, "+
+			"or add the block back to keep it on. If the client is replaced for another reason, such as "+
+			"`terraform apply -replace`, the new client gets no rotation unless `auto_rotation` is in the configuration.",
+	)
+}
+
+// replacesClient tells whether the plan changes `type` or `generate_secret`, which both replace the client
+func replacesClient(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) bool {
+	var plannedType, currentType types.String
+	var plannedGenerate, currentGenerate types.Bool
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &plannedType)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &currentType)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("generate_secret"), &plannedGenerate)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("generate_secret"), &currentGenerate)...)
+	if resp.Diagnostics.HasError() {
+		return false
+	}
+
+	return !plannedType.Equal(currentType) || !plannedGenerate.Equal(currentGenerate)
+}
+
+// clientHasNoSecret tells whether a client with this configuration gets no secret: `generate_secret` decides
+// when it is set, otherwise only `frontend` clients have none
+func clientHasNoSecret(clientType types.String, generateSecret types.Bool) bool {
+	if !generateSecret.IsNull() {
+		return !generateSecret.ValueBool()
+	}
+
+	return clientType.ValueString() == "frontend"
+}
+
 var _ resource.ResourceWithValidateConfig = &AppClientResource{}
 
 // ValidateConfig rejects turning on `auto_rotation` for a client that has no secret
@@ -116,14 +198,7 @@ func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.Val
 		return
 	}
 
-	var hasNoSecret bool
-	if !generateSecret.IsNull() {
-		hasNoSecret = !generateSecret.ValueBool()
-	} else {
-		hasNoSecret = clientType.ValueString() == "frontend"
-	}
-
-	if hasNoSecret {
+	if clientHasNoSecret(clientType, generateSecret) {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("auto_rotation"),
 			"Client has no secret to rotate",
@@ -427,6 +502,16 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 		"enabled":       types.BoolValue(remote.Enabled),
 		"schedule_days": types.Int64Value(days),
 	}), diags
+}
+
+func isTurnedOn(rotation types.Object) bool {
+	if rotation.IsNull() || rotation.IsUnknown() {
+		return false
+	}
+
+	enabled, ok := rotation.Attributes()["enabled"].(types.Bool)
+
+	return ok && !enabled.IsUnknown() && enabled.ValueBool()
 }
 
 func isTurnedOff(rotation types.Object) bool {

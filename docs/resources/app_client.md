@@ -36,7 +36,7 @@ The secret is then stored in Secrets Manager in the shared Cognito account, and 
 - After a rotation, the previous secret works until the next rotation.
 - You can rotate the secret right away with `aws secretsmanager rotate-secret --secret-id <client_secret_arn>`.
   After a leak, rotate twice, about five minutes apart, so the leaked secret stops working.
-- Leaving out `auto_rotation` keeps the current rotation. Set `enabled = false` to stop it, which keeps the secret in Secrets Manager.
+- Leaving out `auto_rotation` keeps the current rotation, and `terraform plan` warns you if rotation is on. Set `enabled = false` to stop it, which keeps the secret in Secrets Manager.
 
 ```terraform
 resource "vy_app_client" "backend_application" {
