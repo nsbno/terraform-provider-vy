@@ -581,13 +581,16 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 		state           tfsdk.State
 		config          tfsdk.State
 		expectedWarning bool
+		replaced        bool
 	}{
-		{"rotation on, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), true},
-		{"rotation off, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), false},
-		{"rotation on, block kept", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), false},
-		{"rotation on, turned off in the block", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), false},
-		{"no rotation at all", withModel(AppClientResourceModel{AutoRotation: none}), withModel(AppClientResourceModel{AutoRotation: none}), false},
-		{"client is created", noModel, withModel(AppClientResourceModel{AutoRotation: none}), false},
+		{"rotation on, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), true, false},
+		{"rotation off, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), false, false},
+		{"rotation on, block kept", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), false, false},
+		{"rotation on, turned off in the block", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), false, false},
+		{"no rotation at all", withModel(AppClientResourceModel{AutoRotation: none}), withModel(AppClientResourceModel{AutoRotation: none}), false, false},
+		{"client is created", noModel, withModel(AppClientResourceModel{AutoRotation: none}), false, false},
+		{"rotation on, block gone, client replaced", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), true, true},
+		{"rotation off, block gone, client replaced", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), false, true},
 	}
 
 	for _, tc := range testCases {
@@ -599,6 +602,9 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 				Plan:   plan,
 			}
 			var response fwresource.ModifyPlanResponse
+			if tc.replaced {
+				response.RequiresReplace = path.Paths{path.Root("type")}
+			}
 
 			(&AppClientResource{}).ModifyPlan(ctx, request, &response)
 
@@ -607,6 +613,9 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 			}
 			if got := response.Diagnostics.WarningsCount() == 1; got != tc.expectedWarning {
 				t.Errorf("expected a warning: %v, got diagnostics %v", tc.expectedWarning, response.Diagnostics)
+			}
+			if tc.replaced && tc.expectedWarning && response.Diagnostics[0].Summary() != "The new client will not rotate its secret" {
+				t.Errorf("expected the warning about the replaced client, got %q", response.Diagnostics[0].Summary())
 			}
 		})
 	}

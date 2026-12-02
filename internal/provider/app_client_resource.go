@@ -113,6 +113,18 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	}
 
+	// A replaced client is created from the configuration, so it gets no rotation
+	if len(resp.RequiresReplace) > 0 {
+		resp.Diagnostics.AddAttributeWarning(
+			path.Root("auto_rotation"),
+			"The new client will not rotate its secret",
+			"This change replaces the client, and `auto_rotation` is not in the configuration, so the new client "+
+				"gets no rotation. Add `auto_rotation` to keep the rotation on the new client.",
+		)
+
+		return
+	}
+
 	resp.Diagnostics.AddAttributeWarning(
 		path.Root("auto_rotation"),
 		"Client secret rotation is still on",
