@@ -91,6 +91,37 @@ func (m clientSecretArnModifier) PlanModifyString(ctx context.Context, req planm
 	}
 }
 
+var _ resource.ResourceWithModifyPlan = &AppClientResource{}
+
+// ModifyPlan warns when `auto_rotation` is left out of the config of a client that has rotation turned on.
+// Leaving it out keeps the rotation, so the plan has no change, and someone who removes the block to stop
+// the rotation wouldn't see that it goes on.
+func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	// Nothing to warn about when the client is created or destroyed
+	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+
+	var configured, current types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("auto_rotation"), &configured)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("auto_rotation"), &current)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
+	if !configured.IsNull() || !isTurnedOn(current) {
+		return
+	}
+
+	resp.Diagnostics.AddAttributeWarning(
+		path.Root("auto_rotation"),
+		"Client secret rotation is still on",
+		"`auto_rotation` is not in the configuration, but the client secret is still rotated. "+
+			"Removing the block does not stop the rotation. Set `auto_rotation = { enabled = false }` to stop it, "+
+			"or add the block back to keep it on.",
+	)
+}
+
 var _ resource.ResourceWithValidateConfig = &AppClientResource{}
 
 // ValidateConfig rejects turning on `auto_rotation` for a client that has no secret
@@ -427,6 +458,16 @@ func autoRotationFromDomain(remote *central_cognito.AutoRotation, prior types.Ob
 		"enabled":       types.BoolValue(remote.Enabled),
 		"schedule_days": types.Int64Value(days),
 	}), diags
+}
+
+func isTurnedOn(rotation types.Object) bool {
+	if rotation.IsNull() || rotation.IsUnknown() {
+		return false
+	}
+
+	enabled, ok := rotation.Attributes()["enabled"].(types.Bool)
+
+	return ok && !enabled.IsUnknown() && enabled.ValueBool()
 }
 
 func isTurnedOff(rotation types.Object) bool {

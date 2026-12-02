@@ -552,3 +552,62 @@ func TestAppClientValidateConfig_RejectsRotationOnAClientWithoutASecret(t *testi
 		})
 	}
 }
+
+func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T) {
+	ctx := context.Background()
+
+	var schemaResponse fwresource.SchemaResponse
+	(&AppClientResource{}).Schema(ctx, fwresource.SchemaRequest{}, &schemaResponse)
+
+	withModel := func(model AppClientResourceModel) tfsdk.State {
+		state := tfsdk.State{
+			Schema: schemaResponse.Schema,
+			Raw:    tftypes.NewValue(schemaResponse.Schema.Type().TerraformType(ctx), nil),
+		}
+		if diags := state.Set(ctx, &model); diags.HasError() {
+			t.Fatalf("unexpected error setting state: %v", diags)
+		}
+
+		return state
+	}
+	noModel := tfsdk.State{
+		Schema: schemaResponse.Schema,
+		Raw:    tftypes.NewValue(schemaResponse.Schema.Type().TerraformType(ctx), nil),
+	}
+	none := types.ObjectNull(autoRotationAttributeTypes)
+
+	testCases := []struct {
+		name            string
+		state           tfsdk.State
+		config          tfsdk.State
+		expectedWarning bool
+	}{
+		{"rotation on, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), true},
+		{"rotation off, block gone", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), false},
+		{"rotation on, block kept", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), false},
+		{"rotation on, turned off in the block", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), false},
+		{"no rotation at all", withModel(AppClientResourceModel{AutoRotation: none}), withModel(AppClientResourceModel{AutoRotation: none}), false},
+		{"client is created", noModel, withModel(AppClientResourceModel{AutoRotation: none}), false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := tfsdk.Plan{Schema: schemaResponse.Schema, Raw: tc.config.Raw}
+			request := fwresource.ModifyPlanRequest{
+				Config: tfsdk.Config{Schema: schemaResponse.Schema, Raw: tc.config.Raw},
+				State:  tc.state,
+				Plan:   plan,
+			}
+			var response fwresource.ModifyPlanResponse
+
+			(&AppClientResource{}).ModifyPlan(ctx, request, &response)
+
+			if response.Diagnostics.HasError() {
+				t.Fatalf("unexpected error: %v", response.Diagnostics)
+			}
+			if got := response.Diagnostics.WarningsCount() == 1; got != tc.expectedWarning {
+				t.Errorf("expected a warning: %v, got diagnostics %v", tc.expectedWarning, response.Diagnostics)
+			}
+		})
+	}
+}
