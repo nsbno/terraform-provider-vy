@@ -143,7 +143,8 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		"Client secret rotation is still on",
 		"`auto_rotation` is not in the configuration, but the client secret is still rotated. "+
 			"Removing the block does not stop the rotation. Set `auto_rotation = { enabled = false }` to stop it, "+
-			"or add the block back to keep it on.",
+			"or add the block back to keep it on. If the client is replaced for another reason, such as "+
+			"`terraform apply -replace`, the new client gets no rotation unless `auto_rotation` is in the configuration.",
 	)
 }
 
