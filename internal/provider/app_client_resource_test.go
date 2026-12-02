@@ -589,7 +589,8 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 		{"rotation on, turned off in the block", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), false, false},
 		{"no rotation at all", withModel(AppClientResourceModel{AutoRotation: none}), withModel(AppClientResourceModel{AutoRotation: none}), false, false},
 		{"client is created", noModel, withModel(AppClientResourceModel{AutoRotation: none}), false, false},
-		{"rotation on, block gone, client replaced", withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: none}), true, true},
+		{"rotation on, block gone, client replaced", withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: none}), true, true},
+		{"rotation on, block gone, client replaced by one with no secret", withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: none}), false, true},
 		{"rotation off, block gone, client replaced", withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: none}), false, true},
 	}
 

@@ -116,6 +116,18 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	// A replaced client is created from the configuration, so it gets no rotation. The attribute modifiers
 	// have not added their paths to resp.RequiresReplace yet, so look at what changes instead.
 	if replacesClient(ctx, req, resp) {
+		// A new client without a secret has no rotation to keep, and ValidateConfig rejects `auto_rotation` on it
+		var clientType types.String
+		var generateSecret types.Bool
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("type"), &clientType)...)
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("generate_secret"), &generateSecret)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
+		if !clientType.IsUnknown() && !generateSecret.IsUnknown() && clientHasNoSecret(clientType, generateSecret) {
+			return
+		}
+
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("auto_rotation"),
 			"The new client will not rotate its secret",
@@ -150,6 +162,16 @@ func replacesClient(ctx context.Context, req resource.ModifyPlanRequest, resp *r
 	return !plannedType.Equal(currentType) || !plannedGenerate.Equal(currentGenerate)
 }
 
+// clientHasNoSecret tells whether a client with this configuration gets no secret: `generate_secret` decides
+// when it is set, otherwise only `frontend` clients have none
+func clientHasNoSecret(clientType types.String, generateSecret types.Bool) bool {
+	if !generateSecret.IsNull() {
+		return !generateSecret.ValueBool()
+	}
+
+	return clientType.ValueString() == "frontend"
+}
+
 var _ resource.ResourceWithValidateConfig = &AppClientResource{}
 
 // ValidateConfig rejects turning on `auto_rotation` for a client that has no secret
@@ -175,14 +197,7 @@ func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.Val
 		return
 	}
 
-	var hasNoSecret bool
-	if !generateSecret.IsNull() {
-		hasNoSecret = !generateSecret.ValueBool()
-	} else {
-		hasNoSecret = clientType.ValueString() == "frontend"
-	}
-
-	if hasNoSecret {
+	if clientHasNoSecret(clientType, generateSecret) {
 		resp.Diagnostics.AddAttributeError(
 			path.Root("auto_rotation"),
 			"Client has no secret to rotate",
