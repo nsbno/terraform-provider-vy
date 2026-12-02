@@ -113,8 +113,9 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		return
 	}
 
-	// A replaced client is created from the configuration, so it gets no rotation
-	if len(resp.RequiresReplace) > 0 {
+	// A replaced client is created from the configuration, so it gets no rotation. The attribute modifiers
+	// have not added their paths to resp.RequiresReplace yet, so look at what changes instead.
+	if replacesClient(ctx, req, resp) {
 		resp.Diagnostics.AddAttributeWarning(
 			path.Root("auto_rotation"),
 			"The new client will not rotate its secret",
@@ -132,6 +133,21 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 			"Removing the block does not stop the rotation. Set `auto_rotation = { enabled = false }` to stop it, "+
 			"or add the block back to keep it on.",
 	)
+}
+
+// replacesClient tells whether the plan changes `type` or `generate_secret`, which both replace the client
+func replacesClient(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) bool {
+	var plannedType, currentType types.String
+	var plannedGenerate, currentGenerate types.Bool
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("type"), &plannedType)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("type"), &currentType)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("generate_secret"), &plannedGenerate)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("generate_secret"), &currentGenerate)...)
+	if resp.Diagnostics.HasError() {
+		return false
+	}
+
+	return !plannedType.Equal(currentType) || !plannedGenerate.Equal(currentGenerate)
 }
 
 var _ resource.ResourceWithValidateConfig = &AppClientResource{}

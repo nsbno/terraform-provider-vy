@@ -589,8 +589,8 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 		{"rotation on, turned off in the block", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), false, false},
 		{"no rotation at all", withModel(AppClientResourceModel{AutoRotation: none}), withModel(AppClientResourceModel{AutoRotation: none}), false, false},
 		{"client is created", noModel, withModel(AppClientResourceModel{AutoRotation: none}), false, false},
-		{"rotation on, block gone, client replaced", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), true, true},
-		{"rotation off, block gone, client replaced", withModel(AppClientResourceModel{AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{AutoRotation: none}), false, true},
+		{"rotation on, block gone, client replaced", withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: autoRotationObject(true, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: none}), true, true},
+		{"rotation off, block gone, client replaced", withModel(AppClientResourceModel{Type: types.StringValue("backend"), AutoRotation: autoRotationObject(false, 30)}), withModel(AppClientResourceModel{Type: types.StringValue("frontend"), AutoRotation: none}), false, true},
 	}
 
 	for _, tc := range testCases {
@@ -602,9 +602,6 @@ func TestAppClientModifyPlan_WarnsWhenRotationIsOnAndTheBlockIsGone(t *testing.T
 				Plan:   plan,
 			}
 			var response fwresource.ModifyPlanResponse
-			if tc.replaced {
-				response.RequiresReplace = path.Paths{path.Root("type")}
-			}
 
 			(&AppClientResource{}).ModifyPlan(ctx, request, &response)
 
