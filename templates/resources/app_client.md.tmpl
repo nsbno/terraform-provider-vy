@@ -17,6 +17,20 @@ you set up OAuth 2.0 grant type: `client credentials`.
 
 {{ tffile (printf "examples/resources/%s/backend.tf" .Name)}}
 
+## Rotating the Client Secret
+With `auto_rotation`, Secrets Manager rotates the client secret on a schedule, by default every 30 days.
+The secret is then stored in Secrets Manager in the shared Cognito account, and only your account can read it.
+
+- Read the secret from `client_secret_arn` when your application needs it, with a short cache.
+  `client_secret` is only updated on the next refresh, so it is outdated after a rotation.
+- The secret is a JSON object, and the client secret is in `clientSecretValue`.
+- After a rotation, the previous secret works until the next rotation.
+- You can rotate the secret right away with `aws secretsmanager rotate-secret --secret-id <client_secret_arn>`.
+  After a leak, rotate twice, about five minutes apart, so the leaked secret stops working.
+- Leaving out `auto_rotation` keeps the current rotation, and `terraform plan` warns you if rotation is on. Set `enabled = false` to stop it, which keeps the secret in Secrets Manager.
+
+{{ tffile (printf "examples/resources/%s/backend_rotation.tf" .Name)}}
+
 ## Frontend App Client Usage
 If you want to user authenticate with the shared Cognito user pool, you define an app client of type `frontend`.
 This will set up a OAuth 2.0 grant type of: `authorization code grant` or `implicit grant`.

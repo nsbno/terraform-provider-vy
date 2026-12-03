@@ -1,6 +1,7 @@
 package central_cognito
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,7 +108,7 @@ func TestUpdateAppClient_UpdatesScopesForExistingClient(t *testing.T) {
 	server, client := api.Start()
 	defer server.Close()
 
-	err := client.UpdateAppClient("my-app", AppClientUpdateRequest{
+	_, err := client.UpdateAppClient("my-app", AppClientUpdateRequest{
 		Name:   "my-app",
 		Scopes: []string{"read", "write"},
 	})
@@ -140,7 +141,7 @@ func TestUpdateAppClient_RenamesClientAndKeepsItReadableUnderNewName(t *testing.
 	server, client := api.Start()
 	defer server.Close()
 
-	err := client.UpdateAppClient("old-name", AppClientUpdateRequest{
+	_, err := client.UpdateAppClient("old-name", AppClientUpdateRequest{
 		Name:   "new-name",
 		Scopes: []string{"read"},
 	})
@@ -395,7 +396,8 @@ func TestAppClient_ErrorMessageFromResponseBody(t *testing.T) {
 			return client.ReadAppClient("my-app", &result)
 		},
 		"update": func(client *Client) error {
-			return client.UpdateAppClient("my-app", AppClientUpdateRequest{Name: "new-name"})
+			_, err := client.UpdateAppClient("my-app", AppClientUpdateRequest{Name: "new-name"})
+			return err
 		},
 		"delete": func(client *Client) error {
 			return client.DeleteAppClient("my-app")
@@ -416,5 +418,100 @@ func TestAppClient_ErrorMessageFromResponseBody(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCreateAppClient_SendsRotationAndReturnsTheSecretArn(t *testing.T) {
+	api := &FakeCentralCognitoAPI{AppClients: map[string]AppClient{}, ResourceServers: map[string]ResourceServer{}}
+	server, client := api.Start()
+	defer server.Close()
+
+	generateSecret := true
+	created, err := client.CreateAppClient(AppClient{
+		Name:           "my-app",
+		Scopes:         []string{"read"},
+		Type:           "backend",
+		GenerateSecret: &generateSecret,
+		AutoRotation:   &AutoRotation{Enabled: true, Schedule: "rate(30 days)"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if created.ClientSecretArn == nil {
+		t.Fatalf("expected the ARN of the secret")
+	}
+	if created.AutoRotation == nil || *created.AutoRotation != (AutoRotation{Enabled: true, Schedule: "rate(30 days)"}) {
+		t.Errorf("expected rotation every 30 days, got %+v", created.AutoRotation)
+	}
+}
+
+func TestCreateAppClient_LeavesOutRotationWhenNotSet(t *testing.T) {
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"name": "my-app"}`))
+	}))
+	defer server.Close()
+	client := &Client{BaseUrl: strings.TrimPrefix(server.URL, "http://"), HTTPClient: server.Client()}
+
+	if _, err := client.CreateAppClient(AppClient{Name: "my-app"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Older APIs don't know the fields, and a missing rotation means none
+	for _, field := range []string{"auto_rotation", "client_secret_arn"} {
+		if _, ok := body[field]; ok {
+			t.Errorf("expected %s to be left out of the request, got %v", field, body[field])
+		}
+	}
+}
+
+func TestUpdateAppClient_TurnsOnRotationAndReturnsTheSecretArn(t *testing.T) {
+	clientID := "cid"
+	api := &FakeCentralCognitoAPI{
+		AppClients:      map[string]AppClient{"my-app": {Name: "my-app", Scopes: []string{"read"}, ClientId: &clientID}},
+		ResourceServers: map[string]ResourceServer{},
+	}
+	server, client := api.Start()
+	defer server.Close()
+
+	updated, err := client.UpdateAppClient("my-app", AppClientUpdateRequest{
+		Name:         "my-app",
+		Scopes:       []string{"read"},
+		AutoRotation: &AutoRotation{Enabled: true, Schedule: "rate(90 days)"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if updated.ClientSecretArn == nil {
+		t.Fatalf("expected the ARN of the secret")
+	}
+	if updated.AutoRotation == nil || updated.AutoRotation.Schedule != "rate(90 days)" {
+		t.Errorf("expected rotation every 90 days, got %+v", updated.AutoRotation)
+	}
+}
+
+func TestUpdateAppClient_KeepsTheRotationWhenLeftOut(t *testing.T) {
+	clientID := "cid"
+	rotation := AutoRotation{Enabled: true, Schedule: "rate(30 days)"}
+	api := &FakeCentralCognitoAPI{
+		AppClients: map[string]AppClient{
+			"my-app": {Name: "my-app", Scopes: []string{"read"}, ClientId: &clientID, ClientSecretArn: fakeSecretArn(clientID), AutoRotation: &rotation},
+		},
+		ResourceServers: map[string]ResourceServer{},
+	}
+	server, client := api.Start()
+	defer server.Close()
+
+	updated, err := client.UpdateAppClient("my-app", AppClientUpdateRequest{Name: "my-app", Scopes: []string{"read", "write"}})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if updated.AutoRotation == nil || *updated.AutoRotation != rotation {
+		t.Errorf("expected the rotation to be kept, got %+v", updated.AutoRotation)
 	}
 }
