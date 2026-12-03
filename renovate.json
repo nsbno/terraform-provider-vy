@@ -1,0 +1,22 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>nsbno/vy-renovate-baseline:default"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "govulncheck version run with go run in workflows",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["golang\\.org/x/vuln/cmd/govulncheck@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "golang.org/x/vuln",
+      "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Automerge minor updates (patch is already automerged by the baseline). GitHub Actions stay manual, as set by the baseline.",
+      "matchUpdateTypes": ["minor"],
+      "matchManagers": ["!github-actions"],
+      "automerge": true
+    }
+  ]
+}
