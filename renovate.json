@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>nsbno/vy-renovate-baseline:default"],
+  "packageRules": [
+    {
+      "description": "Automerge minor updates (patch is already automerged by the baseline). GitHub Actions stay manual, as set by the baseline.",
+      "matchUpdateTypes": ["minor"],
+      "matchManagers": ["!github-actions"],
+      "automerge": true
+    }
+  ]
+}
