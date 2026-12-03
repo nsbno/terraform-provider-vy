@@ -29,6 +29,9 @@ type VyProvider struct {
 	version string
 
 	config *VyProviderConfiguration
+
+	// cognitoClient replaces the Cognito client built from the configuration. Only set in tests.
+	cognitoClient *central_cognito.Client
 }
 
 type VyProviderConfiguration struct {
@@ -120,6 +123,10 @@ func (p VyProvider) Configure(ctx context.Context, request provider.ConfigureReq
 
 	cognitoClient := &central_cognito.Client{
 		BaseUrl: createUrlFromEnvironment(cognitoDomain, "delegated", data.Environment.ValueString()),
+	}
+
+	if p.cognitoClient != nil {
+		cognitoClient = p.cognitoClient
 	}
 
 	enrollClient := &enroll_account.Client{

@@ -7,14 +7,21 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 )
 
+// FakeCentralCognitoAPI is an in-memory stand-in for the central Cognito service, for use in tests.
 type FakeCentralCognitoAPI struct {
+	mu              sync.Mutex
 	AppClients      map[string]AppClient      // name → AppClient
 	ResourceServers map[string]ResourceServer // identifier → ResourceServer
 }
 
 func (api *FakeCentralCognitoAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Terraform can send requests in parallel
+	api.mu.Lock()
+	defer api.mu.Unlock()
+
 	rawPath := r.URL.RawPath
 	if rawPath == "" {
 		rawPath = r.URL.Path
@@ -115,7 +122,13 @@ func (api *FakeCentralCognitoAPI) handleCreateAppClient(w http.ResponseWriter, r
 	clientID := "generated-client-id-" + ac.Name
 	ac.ClientId = &clientID
 
-	if ac.GenerateSecret != nil && *ac.GenerateSecret {
+	// Like the real service, backend clients get a secret unless told otherwise
+	if ac.GenerateSecret == nil {
+		generateSecret := ac.Type == "backend"
+		ac.GenerateSecret = &generateSecret
+	}
+
+	if *ac.GenerateSecret {
 		secret := "generated-secret-for-" + ac.Name
 		ac.ClientSecret = &secret
 	}

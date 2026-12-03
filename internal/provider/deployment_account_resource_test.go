@@ -21,7 +21,7 @@ func TestAccDeploymentAccount(t *testing.T) {
 
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
-		PreCheck:                 func() { testAccPreCheck(t) },
+		PreCheck:                 func() { testAccPreCheckRealServices(t) },
 		Steps: []resource.TestStep{
 			{
 				Config: testAccDeploymentAccount,
