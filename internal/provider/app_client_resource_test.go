@@ -64,7 +64,7 @@ func TestAccAppClient_Frontend(t *testing.T) {
 	expected_resource_name := "vy_app_client.frontend"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{
@@ -112,7 +112,7 @@ func TestAccAppClient_Backend(t *testing.T) {
 	expected_resource_name := "vy_app_client.backend"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{
@@ -164,7 +164,7 @@ func TestAccAppClient_Complex(t *testing.T) {
 	expected_resource_name := "vy_app_client.complex"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{

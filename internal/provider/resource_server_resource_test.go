@@ -35,7 +35,7 @@ func TestAccResourceServer_Basic(t *testing.T) {
 	expected_resource_name := "vy_resource_server.test"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{
@@ -52,7 +52,7 @@ func TestAccResourceServer_WithScopes(t *testing.T) {
 	expected_resource_name := "vy_resource_server.test"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{

@@ -64,7 +64,7 @@ resource "vy_resource_server_scope" "too_long" {
 
 func TestAccResourceServerScope_NameTooLong(t *testing.T) {
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{
@@ -79,7 +79,7 @@ func TestAccResourceServerScope_Basic(t *testing.T) {
 	expected_resource_name := "vy_resource_server_scope.read"
 
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: testAccFakeCognitoProviderFactories(t),
 		PreCheck:                 func() { testAccPreCheck(t) },
 		Steps: []resource.TestStep{
 			{

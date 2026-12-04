@@ -39,6 +39,26 @@ jobs:
       - run: go mod download
       - run: go test -v -cover ./...
 
+  acceptance-test:
+    name: Acceptance Tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+      # Runs the provider through the Terraform CLI against in-memory fakes of Cognito and the version handler.
+      # Tests that call the real services are skipped.
+      - run: go test -v ./internal/provider/...
+        env:
+          TF_ACC: '1'
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -111,6 +131,7 @@ jobs:
     needs:
       - build
       - test
+      - acceptance-test
       - lint
       - govulncheck
       - docs
