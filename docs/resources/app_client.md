@@ -27,7 +27,7 @@ resource "vy_app_client" "backend_application" {
 ```
 
 ## Rotating the Client Secret
-With `auto_rotation`, Secrets Manager rotates the client secret on a schedule, by default every 30 days.
+With `auto_rotation`, Secrets Manager rotates the client secret on a schedule. Both `enabled` and `schedule_days` must be set.
 The secret is then stored in Secrets Manager in the shared Cognito account, and only your account can read it.
 
 - Read the secret from `client_secret_arn` when your application needs it, with a short cache.
@@ -146,10 +146,10 @@ resource "vy_app_client" "client" {
 <a id="nestedatt--auto_rotation"></a>
 ### Nested Schema for `auto_rotation`
 
-Optional:
+Required:
 
-- `enabled` (Boolean) Whether the secret rotates. Defaults to `true`.
-- `schedule_days` (Number) How many days there are between rotations, from 1 to 1000. Defaults to `30`.
+- `enabled` (Boolean) Whether the secret rotates.
+- `schedule_days` (Number) How many days there are between rotations, from 1 to 1000.
 
 ## Import
 
