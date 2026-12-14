@@ -10,9 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/objectplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -142,7 +140,7 @@ func (r *AppClientResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 		path.Root("auto_rotation"),
 		"Client secret rotation is still on",
 		"`auto_rotation` is not in the configuration, but the client secret is still rotated. "+
-			"Removing the block does not stop the rotation. Set `auto_rotation = { enabled = false }` to stop it, "+
+			"Removing the block does not stop the rotation. Set `enabled = false` in `auto_rotation` to stop it, "+
 			"or add the block back to keep it on. If the client is replaced for another reason, such as "+
 			"`terraform apply -replace`, the new client gets no rotation unless `auto_rotation` is in the configuration.",
 	)
@@ -192,9 +190,8 @@ func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.Val
 		return
 	}
 
-	// An omitted `enabled` is null in the config and defaults to true
 	enabled, _ := rotation.Attributes()["enabled"].(types.Bool)
-	if enabled.IsUnknown() || (!enabled.IsNull() && !enabled.ValueBool()) {
+	if enabled.IsUnknown() || !enabled.ValueBool() {
 		return
 	}
 
@@ -203,7 +200,7 @@ func (r *AppClientResource) ValidateConfig(ctx context.Context, req resource.Val
 			path.Root("auto_rotation"),
 			"Client has no secret to rotate",
 			"`auto_rotation` is only for clients with a secret. Use the `backend` type or set `generate_secret = true`, "+
-				"or set `auto_rotation = { enabled = false }`.",
+				"or set `enabled = false` in `auto_rotation`.",
 		)
 	}
 }
@@ -360,16 +357,12 @@ func (r *AppClientResource) Schema(ctx context.Context, request resource.SchemaR
 				},
 				Attributes: map[string]schema.Attribute{
 					"enabled": schema.BoolAttribute{
-						MarkdownDescription: "Whether the secret rotates. Defaults to `true`.",
-						Optional:            true,
-						Computed:            true,
-						Default:             booldefault.StaticBool(true),
+						MarkdownDescription: "Whether the secret rotates.",
+						Required:            true,
 					},
 					"schedule_days": schema.Int64Attribute{
-						MarkdownDescription: "How many days there are between rotations, from 1 to 1000. Defaults to `30`.",
-						Optional:            true,
-						Computed:            true,
-						Default:             int64default.StaticInt64(30),
+						MarkdownDescription: "How many days there are between rotations, from 1 to 1000.",
+						Required:            true,
 						Validators: []validator.Int64{
 							int64validator.Between(1, 1000),
 						},
